@@ -1,0 +1,27 @@
+{
+  "url": "http://proof.ovh.net/files/100Mb.dat",
+  "total_size": 104857600,
+  "etag": "\"6ab3e31e-6400000\"",
+  "chunks": [
+    {
+      "start": 0,
+      "end": 26214399,
+      "current": 12320768
+    },
+    {
+      "start": 26214400,
+      "end": 52428799,
+      "current": 37945344
+    },
+    {
+      "start": 52428800,
+      "end": 78643199,
+      "current": 64749568
+    },
+    {
+      "start": 78643200,
+      "end": 104857599,
+      "current": 90963968
+    }
+  ]
+}

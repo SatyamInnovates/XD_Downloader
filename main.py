@@ -8,6 +8,7 @@ from state import delete_state,load_state,save_state
 import os
 import threading
 from speed import SpeedTracker,format_eta,format_bytes
+from limiter import SpeedLimiter,parse_speed_limit
 
 
 # r = requests.head("https://x.com/SAN_AI_FACTS/status/2135287977529995487",allow_redirects=True)
@@ -29,7 +30,7 @@ class RetryableHTTPError(Exception):
 
 
 
-def download_chunk(url, chunk, filepath, state, lock, stop_event, last_save, tracker,max_retries=3):
+def download_chunk(url, chunk, filepath, state, lock, stop_event, last_save, tracker,limiter = None,max_retries=3):
     for attempt in range(max_retries):
         if stop_event.is_set() or chunk["current"] > chunk["end"]:
             return
@@ -60,6 +61,13 @@ def download_chunk(url, chunk, filepath, state, lock, stop_event, last_save, tra
                         f.write(data)
                         f.flush()
                         tracker.add(len(data))
+                        if limiter is not None:
+                            limiter.consume(len(data),stop_event)
+
+                        
+                        
+
+
 
                         with lock:
                             chunk["current"] += len(data)
@@ -105,7 +113,7 @@ def download_single(url,filepath):
 
 
 
-def download_file(url, filepath, workers=4):
+def download_file(url, filepath, workers=4,speed_limit=None):
     total_size, supports_ranges, etag = probe_url(url)
 
 
@@ -143,9 +151,11 @@ def download_file(url, filepath, workers=4):
     stop_event = threading.Event()
     last_save = [time.time()]
     tracker = SpeedTracker(window_seconds=2.0)
+    limiter = SpeedLimiter(speed_limit)
+
     with ThreadPoolExecutor(max_workers=len(state["chunks"])) as pool:
         futures = [
-            pool.submit(download_chunk, url, chunk, filepath, state, lock, stop_event, last_save,tracker)
+            pool.submit(download_chunk, url, chunk, filepath, state, lock, stop_event, last_save,tracker,limiter)
             for chunk in state["chunks"]
         ]
         try:
@@ -206,4 +216,16 @@ def sha256_file(filepath):
 
 
 if __name__ == "__main__":
-    download_file("http://proof.ovh.net/files/100Mb.dat", "test_100mb.dat", workers=4)
+    raw_limit = input("Speed limit (e.g. 500KB, 2MB, or Enter for unlimited): ")
+    try:
+        speed_limit = parse_speed_limit(raw_limit)
+    except ValueError:
+        print("Invalid speed format. Running with unlimited speed.")
+        speed_limit = None
+
+    download_file(
+        "http://proof.ovh.net/files/100Mb.dat",
+        "test_100mb.dat",
+        workers=4,
+        speed_limit=speed_limit,
+    )
