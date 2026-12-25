@@ -16,7 +16,7 @@ def probe_url(url, timeout=15, max_retries=3):
                     retry_after = r.headers.get("Retry-After")
                     delay = int(retry_after) if retry_after and retry_after.isdigit() else (2 ** attempt)
                     time.sleep(delay)
-                    continue
+                    
 
                 r.raise_for_status()
                 etag = r.headers.get("ETag") or r.headers.get("Last-Modified")
@@ -39,4 +39,3 @@ if __name__ == "__main__":
     print("OVH file:", probe_url("http://proof.ovh.net/files/10Mb.dat"))
     print("Webpage: ", probe_url("https://example.com"))
 
-    
