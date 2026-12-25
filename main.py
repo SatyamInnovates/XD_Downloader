@@ -36,10 +36,12 @@ def run_cli(url, filepath, workers=4, speed_limit=None):
                 )
                 return
             elif status == "paused":
-                print(
-                    f"\nPaused safely at {snap['done']:,} / {snap['total']:,} bytes. Run again to resume."
-                )
+                if snap["resumable"]:
+                    print(f"\nPaused safely at {snap['done']:,} / {snap['total']:,} bytes. Run again to resume.")
+                else:
+                    print(f"\nPaused at {snap['done']:,} bytes (server does not support resume; running again will restart from 0).")
                 return
+            
             elif status == "error":
                 print(f"\nError: {snap['error']}")
                 return
@@ -47,10 +49,13 @@ def run_cli(url, filepath, workers=4, speed_limit=None):
             time.sleep(0.2)
 
     except KeyboardInterrupt:
-        print("\nPausing... stopping threads cleanly.")
-        task.pause(wait=True)
-        snap = task.get_status()
-        print(f"Paused safely at {snap['done']:,} / {snap['total']:,} bytes. Run again to resume.")
+            print("\nPausing... stopping threads cleanly.")
+            task.pause(wait=True)
+            snap = task.get_status()
+            if snap["resumable"]:
+                print(f"Paused safely at {snap['done']:,} / {snap['total']:,} bytes. Run again to resume.")
+            else:
+                print(f"Paused at {snap['done']:,} bytes (server does not support resume; running again will restart from 0).")    
 
 
 if __name__ == "__main__":
