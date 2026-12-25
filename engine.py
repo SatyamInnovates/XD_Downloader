@@ -367,7 +367,7 @@ class DownloadTask:
         resp_start ,resp_end,resp_total = map(int,match.groups())
         if resp_start != expected_start or resp_end != expected_end or resp_total != expected_total:
             raise RuntimeError(
-                f"Some information mismatched: It's server side error not ours"
+                f"Content-Range mismatch (server-side error): expected bytes {expected_start}-{expected_end}/{expected_total}, got {content_range}"
             )
 
 
@@ -443,3 +443,5 @@ class DownloadTask:
                     self._last_event = f"Transient error ({err}), retrying in {wait_seconds}s"
                 if self._stop_event.wait(wait_seconds):
                     return
+
+                
