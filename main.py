@@ -2,10 +2,16 @@ import time
 from engine import DownloadTask
 from limiter import parse_speed_limit
 from speed import format_bytes, format_eta
+import argparse
+import os
+import sys
+from filenames import extract_filename,resolve_unique_path,sanitize_filename,validate_url
+from probe import probe_filename_info
 
 
-def run_cli(url, filepath, workers=4, speed_limit=None):
-    task = DownloadTask(url, filepath, workers=workers, speed_limit=speed_limit)
+
+def run_cli(url, filepath, workers=4, speed_limit=None, overwrite=False):
+    task = DownloadTask(url, filepath, workers=workers, speed_limit=speed_limit, overwrite=overwrite)
     task.start()
     last_printed_event = None
 
@@ -59,16 +65,34 @@ def run_cli(url, filepath, workers=4, speed_limit=None):
 
 
 if __name__ == "__main__":
-    raw_limit = input("Speed limit (e.g. 500KB, 2MB, or Enter for unlimited): ")
-    try:
-        speed_limit = parse_speed_limit(raw_limit)
-    except ValueError:
-        print("Invalid speed format. Running with unlimited speed.")
-        speed_limit = None
+    parser = argparse.ArgumentParser(description="XD_Downloader")
+    parser.add_argument("url", help="URL to download")
+    parser.add_argument("-o", "--output", default=".", help="Output folder")
+    parser.add_argument("-n", "--name", default=None, help="Custom filename")
+    parser.add_argument("-w", "--workers", type=int, default=4, help="Parallel chunks")
+    parser.add_argument("-l", "--limit", default=None, help="Speed limit (e.g. 500KB, 2MB)")
+    parser.add_argument("--overwrite", action="store_true", help="Overwrite existing file")
 
-    run_cli(
-        "https://proof.ovh.net/files/100Mb.dat",
-        "test_100mb.dat",
-        workers=4,
-        speed_limit=speed_limit,
-    )
+    args = parser.parse_args()
+
+    try:
+        url = validate_url(args.url)
+        speed_limit = parse_speed_limit(args.limit) if args.limit else None
+        if args.workers < 1:
+            raise ValueError("Workers must be at least 1")
+    except ValueError as err:
+        print(f"Error: {err}",file=sys.stderr)
+        sys.exit(1)
+
+    os.makedirs(args.output,exist_ok=True)
+
+    if args.name:
+        filename = sanitize_filename(args.name)
+    else:
+        final_url, content_disposition = probe_filename_info(url)
+        filename = extract_filename(final_url, content_disposition)
+
+    filepath = resolve_unique_path(args.output, filename, overwrite=args.overwrite, url=url)
+    print(f"Saving to: {filepath}")
+
+    run_cli(url, filepath, workers=args.workers, speed_limit=speed_limit, overwrite=args.overwrite)

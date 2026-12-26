@@ -35,6 +35,26 @@ def probe_url(url, timeout=15, max_retries=3):
                 raise
             time.sleep(2 ** attempt)
 
+
+def probe_filename_info(url,timeout=15):
+    try:
+        r = requests.head(url,allow_redirects=True,timeout=timeout)
+        if r.status_code < 400:
+            return r.url , r.headers.get("Content-Disposition")
+    except requests.RequestException:
+        pass
+
+
+    try:
+        with requests.get(url,stream=True,allow_redirects=True,timeout=timeout) as r:
+            r.url,r.headers.get("Content-Dispositiion")
+    except requests.RequestException:
+        return url,None
+
+
+
+
+
 if __name__ == "__main__":
     print("OVH file:", probe_url("http://proof.ovh.net/files/10Mb.dat"))
     print("Webpage: ", probe_url("https://example.com"))
