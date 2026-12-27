@@ -4,9 +4,10 @@ import uuid
 import json
 
 from engine import DownloadTask
-from filenames import (extract_filename,resolve_unique_path,good_filename,validate_url)
+from filenames import (extract_filename,resolve_unique_path,good_filename,validate_url,download_paths)
 from probe import probe_filename_info
 from limiter import SpeedLimiter
+from state import load_state
 
 
 ACTIVE_STATUSES = ("probing", "downloading", "pausing")
@@ -22,7 +23,7 @@ class DownloadManager:
             self.default_workers = default_workers
             self.default_output = default_output
             self.global_limiter = SpeedLimiter(global_speed_limit)
-            self.storage_path = storage_path
+            self.storage_path = os.fspath(storage_path) if storage_path else None
 
             self._lock = threading.Lock()
             self._save_lock = threading.Lock()
@@ -36,19 +37,26 @@ class DownloadManager:
         clean_url = validate_url(url)
         target_dir = output_dir or self.default_output
 
-        probed = probe_filename_info(clean_url)
-        final_url,content_disposition = probed if probed else (clean_url,None)
-        
+        if workers is not None and workers < 1:
+            raise ValueError("Workers must be at least 1")
         os.makedirs(target_dir,exist_ok=True)
 
         if filename:
             safe_name = good_filename(filename)
         else:
-            final_url, content_disposition = probe_filename_info(clean_url)
-            safe_name = extract_filename(final_url, content_disposition) 
+            final_url,content_disposition = probe_filename_info(clean_url)
+            safe_name = extract_filename(final_url,content_disposition)
 
         with self._lock:
-            filepath = resolve_unique_path(target_dir,safe_name,overwrite=overwrite,url=clean_url)
+            reserved = {
+                os.path.normcase(os.path.abspath(path))
+                for entry in self._entries.values()
+                for path in download_paths(entry["filepath"])
+            }
+            if self.storage_path:
+                storage = os.path.normcase(os.path.abspath(self.storage_path))
+                reserved.update((storage,storage + ".tmp"))
+            filepath = resolve_unique_path(target_dir,safe_name,overwrite=overwrite,url=clean_url,reserved=reserved)
             task_id  = uuid.uuid4().hex[:8]
             self._entries[task_id] = {
                             "id": task_id,
@@ -103,17 +111,28 @@ class DownloadManager:
             entry = self._get_entry_locked(task_id)
             task_to_stop = entry["task"]
             filepath = entry["filepath"]
-            del self._entries[task_id]
+            completed = entry["state"] == "completed"
+            if not completed:
+                entry["state"] = "paused"
 
         if task_to_stop is not None:
             task_to_stop.pause(wait=True)
+            completed = task_to_stop.get_status()["status"] == "completed"
 
         if delete_files and filepath:
-            for path in (filepath, filepath + ".part"):
-                if os.path.exists(path):
-                    os.remove(path)
+            if completed:
+                if os.path.exists(filepath):
+                    os.remove(filepath)
+            else:
+                _,part,state_path,tmp_path = download_paths(filepath)
+                state = load_state(part)
+                if isinstance(state,dict) and state.get("url") == entry["url"]:
+                    for path in (tmp_path,part,state_path):
+                        if os.path.exists(path):
+                            os.remove(path)
 
         with self._lock:
+            del self._entries[task_id]
             self._pump_queue_locked()
         self._save()
 
@@ -232,14 +251,18 @@ class DownloadManager:
         with self._save_lock:
             # Serialize writers before taking the snapshot so older saves cannot win.
             with self._lock:
-                records = self._records_locked()
+                records,statuses = self._records_locked()
             tmp_path = self.storage_path + ".tmp"
             with open(tmp_path, "w", encoding="utf-8") as f:
                 json.dump(records, f, indent=2)
             os.replace(tmp_path, self.storage_path)
+            with self._lock:
+                for entry,status in statuses:
+                    entry["last_saved_status"] = status
 
     def _records_locked(self):
         records = []
+        statuses = []
         for entry in self._entries.values():
             snap = self._snapshot_locked(entry)
             status = snap["status"]
@@ -255,14 +278,13 @@ class DownloadManager:
                 "speed_limit": entry["speed_limit"],
                 "overwrite":entry["overwrite"],
                 "status": status,
-                "overwrite":entry["overwrite"],
                 "state":status,
                 "done":snap["done"],
                 "total": snap["total"],
             })
 
-            entry["last_saved_status"] = snap["status"]
-        return records
+            statuses.append((entry,snap["status"]))
+        return records,statuses
 
     def _load(self):
         if not self.storage_path or not os.path.exists(self.storage_path):

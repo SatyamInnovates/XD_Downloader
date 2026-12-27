@@ -5,20 +5,16 @@ import time
 class SpeedLimiter:
     def __init__(self,bytes_per_sec=None):
         self.lock = threading.Lock()
+        self.changed = threading.Event()
         self.rate = None
         self.tokens =0.0
         self.last_refill = time.monotonic()
         self.set_rate(bytes_per_sec)
 
     def set_rate(self,bytes_per_sec):
-        with self._lock:
-            self.rate = bytes_per_sec
-            if bytes_per_sec:
-                self.tokens = min(self.tokens,bytes_per_sec)
-
-
-    def set_rate(self,bytes_per_sec):
         with self.lock:
+            self.changed.set()
+            self.changed = threading.Event()
             if bytes_per_sec is None or bytes_per_sec <= 0:
                 self.rate = None
                 self.tokens = 0.0
@@ -40,15 +36,15 @@ class SpeedLimiter:
             self.tokens -= num_bytes
             wait_time = (-self.tokens / self.rate) if self.tokens < 0 else 0.0
 
-        if wait_time > 0:
-            if stop_event is not None:
-                stop_event.wait(wait_time)
-            else:
-                time.sleep(wait_time)
+            changed = self.changed
 
-        if not self.rate:
-            return None
-        
+        deadline = now + wait_time
+        while wait_time > 0:
+            if stop_event is not None and stop_event.is_set():
+                return
+            if changed.wait(min(wait_time,0.1)):
+                return
+            wait_time = deadline - time.monotonic()
 
 
 def parse_speed_limit(user_input):
@@ -60,6 +56,12 @@ def parse_speed_limit(user_input):
     for suffix, multiplier in units.items():
         if text.endswith(suffix):
             value = float(text[:-len(suffix)].strip())
-            return int(value * multiplier)
+            break
+    else:
+        value = float(text)
+        multiplier = 1024
 
-    return int(float(text) * 1024)
+    limit = value * multiplier
+    if not 1 <= limit < float("inf"):
+        raise ValueError("Invalid speed limit")
+    return int(limit)

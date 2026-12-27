@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from filenames import validate_url
 from limiter import parse_speed_limit
 from manager import ACTIVE_STATUSES, DownloadManager
 
@@ -34,11 +35,14 @@ def clean_pasted_url(text):
     text = text.strip()
     md_match = re.fullmatch(r"\[[^\]]*\]\((https?://\S+?)\)", text)
     if md_match:
-        return md_match.group(1)
+        text = md_match.group(1)
 
     text = text.strip("<>\"' ")
-    while text.endswith(")") and text.count(")") > text.count("("):
-        text = text[:-1]
+    extra = text.count(")") - text.count("(")
+    if extra > 0:
+        trailing = len(text) - len(text.rstrip(")"))
+        if trailing:
+            text = text[:-min(extra,trailing)]
     return text
 
 
@@ -64,7 +68,7 @@ class AddDownloadDialog(QDialog):
         self.url_input = QLineEdit()
         self.url_input.setPlaceholderText("url here")
         clip = clean_pasted_url(QApplication.clipboard().text())
-        if clip.startswith(("http://","https://")):
+        if clip.lower().startswith(("http://","https://")):
             self.url_input.setText(clip)
         form.addRow("URL:",self.url_input)
 
@@ -80,7 +84,7 @@ class AddDownloadDialog(QDialog):
         form.addRow("Save to:", folder_row)
 
         self.name_input = QLineEdit()
-        self.name_input.setPlaceholderText("leave blank ot auto-detect")
+        self.name_input.setPlaceholderText("leave blank to auto-detect")
         form.addRow("Filename:",self.name_input)
 
         self.workers_input = QSpinBox()
@@ -109,13 +113,13 @@ class AddDownloadDialog(QDialog):
         picker.open()
 
     def _validate_and_accept(self):
-            url = clean_pasted_url(self.url_input.text())
-            if not url.startswith(("http://", "https://")):
-                QMessageBox.warning(self, "Invalid URL", "Enter a valid http:// or https:// URL.")
-                return
-            self.url_input.setText(url)
-            self.accept()
-
+        try:
+            url = validate_url(clean_pasted_url(self.url_input.text()))
+        except ValueError:
+            QMessageBox.warning(self, "Invalid URL", "Enter a valid http:// or https:// URL.")
+            return
+        self.url_input.setText(url)
+        self.accept()
 
     def get_data(self):
         return (
@@ -296,7 +300,6 @@ class MainWindow(QMainWindow):
 
     def _start_download(self, url, output_dir, filename, workers):
         def worker():
-            print("GUI submitting:", url, output_dir, filename, workers)
             try:
                 self.manager.add(
                     url,
@@ -304,9 +307,7 @@ class MainWindow(QMainWindow):
                     filename=filename,
                     workers=workers,
                 )
-                print("gui success")
             except Exception as exc:
-                print("GUI Failed",repr(exc))
                 self.add_failed.emit(str(exc))
 
         threading.Thread(target=worker, daemon=True).start()
@@ -333,13 +334,16 @@ class MainWindow(QMainWindow):
         if not task_id:
             return
 
-        reply = QMessageBox.question(self,"Remove Downlaod?","Also delete downloaded files from disk?",
+        reply = QMessageBox.question(self,"Remove Download?","Also delete downloaded files from disk?",
                                         QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No | QMessageBox.StandardButton.Cancel,)
         if reply == QMessageBox.StandardButton.Cancel:
             return
 
         delete_files = reply == QMessageBox.StandardButton.Yes
-        self.manager.remove(task_id, delete_files=delete_files)
+        try:
+            self.manager.remove(task_id, delete_files=delete_files)
+        except OSError as exc:
+            QMessageBox.warning(self,"Remove failed",str(exc))
         self.refresh_table()
 
     def _on_apply_speed(self):

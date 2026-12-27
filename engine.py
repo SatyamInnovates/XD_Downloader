@@ -4,7 +4,7 @@ import threading
 import time
 import requests
 from limiter import SpeedLimiter
-from probe import probe_url
+from probe import probe_url,DEFAULT_HEADERS
 from ranges import split_ranges
 from speed import SpeedTracker
 from state import delete_state, load_state, save_state
@@ -12,7 +12,6 @@ import re
 import shutil
 
 RETRYABLE_STATUSES = {429, 500, 502, 503, 504}
-
 
 class RetryableHTTPError(Exception):
     def __init__(self, status_code, retry_after=None):
@@ -140,6 +139,7 @@ class DownloadTask:
     def _has_valid_chunks(self,chunks,total_size):
         if not isinstance(chunks,list) or not chunks:
             return False
+        next_start = 0
         for c in chunks:
             if not isinstance(c,dict):
                 return False
@@ -148,9 +148,10 @@ class DownloadTask:
             current = c.get("current")
             if not all(isinstance(v,int) and not isinstance(v,bool) for v in (start,end,current)):
                 return False
-            if start < 0 or end >= total_size or start > end or current < start or current > end + 1:
-                    return False
-        return True
+            if start != next_start or end >= total_size or start > end or current < start or current > end + 1:
+                return False
+            next_start = end + 1
+        return next_start == total_size
             
 
     def _can_resume(self, state, total_size, etag):
@@ -165,7 +166,8 @@ class DownloadTask:
             and self._has_valid_chunks(state.get("chunks"), total_size)
         )
 
-    def _run_single(self, max_retries=3):
+    def _run_single(self, max_retries=3,target_url=None):
+        url = target_url or self.url
         expected_size = 0
 
         for attempt in range(max_retries):
@@ -181,7 +183,7 @@ class DownloadTask:
                     self._last_event = "Single-stream mode (range requests not supported)"
 
             try:
-                with requests.get(self.url, stream=True, timeout=30) as r:
+                with requests.get(url, headers=DEFAULT_HEADERS, stream=True, timeout=(15, 60)) as r:
                     if r.status_code in RETRYABLE_STATUSES:
                         retry_after = r.headers.get("Retry-After")
                         delay = int(retry_after) if retry_after and retry_after.isdigit() else None
@@ -261,11 +263,21 @@ class DownloadTask:
     def _run(self):
         try:
             self._check_destination()
-            total_size, supports_ranges, etag = probe_url(self.url)
+            total_size, supports_ranges, etag = probe_url(self.url,stop_event=self._stop_event)
             if self._stop_event.is_set():
                 with self._lock:
                     self._status = "paused"
                 return
+            target_url = self.url
+            try:
+                with requests.head(
+                    self.url, headers=DEFAULT_HEADERS, allow_redirects=True, timeout=15
+                ) as resp:
+                    if resp.url:
+                        target_url = resp.url
+            except requests.RequestException:
+                pass
+
 
             parent = os.path.dirname(self._part_path)
             if parent:
@@ -279,7 +291,7 @@ class DownloadTask:
             if not supports_ranges or total_size == 0:
                     if total_size > 0:
                         self._check_disk_space(total_size)
-                    self._run_single()
+                    self._run_single(target_url=target_url)
                     return
 
             existing_state = load_state(self._part_path)
@@ -315,7 +327,7 @@ class DownloadTask:
 
             with ThreadPoolExecutor(max_workers=len(state["chunks"])) as pool:
                 futures = [
-                    pool.submit(self._download_chunk, chunk, state, last_save)
+                    pool.submit(self._download_chunk, chunk, state, last_save,target_url=target_url)
                     for chunk in state["chunks"]
                 ]
 
@@ -373,17 +385,21 @@ class DownloadTask:
 
 
 
-    def _download_chunk(self, chunk, state, last_save, max_retries=5):
+    def _download_chunk(self, chunk, state, last_save, max_retries=5,target_url=None):
+        url = target_url or self.url
         for attempt in range(max_retries):
             if self._stop_event.is_set() or chunk["current"] > chunk["end"]:
                 return
 
             start = chunk["current"]
             end = chunk["end"]
-            headers = {"Range": f"bytes={start}-{end}"}
+            headers = {**DEFAULT_HEADERS, "Range": f"bytes={start}-{end}"}
+            etag = state.get("etag")
+            if etag and not etag.startswith("W/"):
+                headers["If-Range"] = etag
 
             try:
-                with requests.get(self.url, headers=headers, stream=True, timeout=(15,60)) as r:
+                with requests.get(url, headers=headers, stream=True, timeout=(15, 60)) as r:
                     if r.status_code in RETRYABLE_STATUSES:
                         retry_after = r.headers.get("Retry-After")
                         delay = int(retry_after) if retry_after and retry_after.isdigit() else None
@@ -391,6 +407,12 @@ class DownloadTask:
 
                     if r.status_code != 206:
                         raise RuntimeError(f"Fatal HTTP error: expected 206, got {r.status_code}")
+
+                    if r.headers.get("Content-Encoding","identity").lower() != "identity":
+                        raise RuntimeError("Unexpected encoding for byte range")
+                    validator = r.headers.get("ETag") or r.headers.get("Last-Modified")
+                    if etag and validator and validator != etag:
+                        raise RuntimeError("File changed during download")
 
                     self._validate_content_range(
                         r.headers.get("Content-Range"),

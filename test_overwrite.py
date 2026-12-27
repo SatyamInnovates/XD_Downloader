@@ -27,6 +27,7 @@ class OverwriteTests(unittest.TestCase):
              patch("engine.requests.get") as get:
             response = get.return_value.__enter__.return_value
             response.status_code = 206 if ranged else 200
+            response.headers = {"Content-Range": "bytes 0-2/3"} if ranged else {}
             response.iter_content.return_value = data
             self.task._run()
 

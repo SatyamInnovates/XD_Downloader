@@ -1,45 +1,6 @@
 [
   {
-    "id": "55ddf5b2",
-    "url": "https://dozeguard.vercel.app/downloads/dozeguard-1.0.0-rpm-fedora.zip",
-    "filepath": "/home/satyamkumar/XD_Downloader/download_content/dozeguard-1.0.0-rpm-fedora.zip",
-    "filename": "dozeguard-1.0.0-rpm-fedora.zip",
-    "workers": 4,
-    "speed_limit": null,
-    "overwrite": false,
-    "status": "completed",
-    "state": "completed",
-    "done": 18725,
-    "total": 18725
-  },
-  {
-    "id": "5ff6e3e9",
-    "url": "https://dozeguard.vercel.app/downloads/dozeguard-1.0.0-rpm-fedora.zip",
-    "filepath": "./dozeguard-1.0.0-rpm-fedora (1).zip",
-    "filename": "dozeguard-1.0.0-rpm-fedora (1).zip",
-    "workers": 4,
-    "speed_limit": null,
-    "overwrite": false,
-    "status": "completed",
-    "state": "completed",
-    "done": 18725,
-    "total": 18725
-  },
-  {
-    "id": "2a4972b4",
-    "url": "https://dozeguard.vercel.app/downloads/dozeguard-1.0.0-rpm-fedora.zip",
-    "filepath": "./dozeguard-1.0.0-rpm-fedora (2).zip",
-    "filename": "dozeguard-1.0.0-rpm-fedora (2).zip",
-    "workers": 4,
-    "speed_limit": null,
-    "overwrite": false,
-    "status": "completed",
-    "state": "completed",
-    "done": 18725,
-    "total": 18725
-  },
-  {
-    "id": "802b9f80",
+    "id": "294b4e80",
     "url": "https://dozeguard.vercel.app/downloads/dozeguard-1.0.0-rpm-fedora.zip",
     "filepath": "/home/satyamkumar/Downloads/dozeguard-1.0.0-rpm-fedora (2).zip",
     "filename": "dozeguard-1.0.0-rpm-fedora (2).zip",
@@ -52,10 +13,10 @@
     "total": 18725
   },
   {
-    "id": "99af53d1",
+    "id": "9223530b",
     "url": "https://dozeguard.vercel.app/downloads/dozeguard-1.0.0-rpm-fedora.zip",
-    "filepath": "/home/satyamkumar/XD_Downloader/download_content/dozeguard-1.0.0-rpm-fedora (1).zip",
-    "filename": "dozeguard-1.0.0-rpm-fedora (1).zip",
+    "filepath": "/home/satyamkumar/Downloads/dozeguard-1.0.0-rpm-fedora (3).zip",
+    "filename": "dozeguard-1.0.0-rpm-fedora (3).zip",
     "workers": 4,
     "speed_limit": null,
     "overwrite": false,
@@ -65,68 +26,29 @@
     "total": 18725
   },
   {
-    "id": "08d59fa7",
-    "url": "https://www.youtube.com/watch?v=8DVWyRjdcXA",
-    "filepath": "/home/satyamkumar/Downloads/watch",
-    "filename": "watch",
+    "id": "3dc7ac2b",
+    "url": "https://download.fedoraproject.org/pub/fedora/linux/releases/45/Workstation/x86_64/iso/Fedora-Workstation-Live-45-1.4.x86_64.iso",
+    "filepath": "/home/satyamkumar/Downloads/Fedora-Workstation-Live-45-1.4.x86_64.iso",
+    "filename": "Fedora-Workstation-Live-45-1.4.x86_64.iso",
     "workers": 4,
-    "speed_limit": null,
-    "overwrite": false,
-    "status": "completed",
-    "state": "completed",
-    "done": 1511968,
-    "total": 1511968
-  },
-  {
-    "id": "893996c7",
-    "url": "https://proof.ovh.net/files/100Mb.dat",
-    "filepath": "/home/satyamkumar/Downloads/100Mb.dat",
-    "filename": "100Mb.dat",
-    "workers": 4,
-    "speed_limit": null,
-    "overwrite": false,
-    "status": "completed",
-    "state": "completed",
-    "done": 104857600,
-    "total": 104857600
-  },
-  {
-    "id": "76031e62",
-    "url": "https://proof.ovh.net/files/100Mb.dat",
-    "filepath": "/home/satyamkumar/Downloads/100Mb (1).dat",
-    "filename": "100Mb (1).dat",
-    "workers": 15,
     "speed_limit": null,
     "overwrite": false,
     "status": "error",
     "state": "error",
     "done": 0,
-    "total": 0
+    "total": 2925092864
   },
   {
-    "id": "d8f0010f",
-    "url": "https://discord.com/api/downloads/distributions/app/installers/latest?channel=stable&platform=linux&arch=x64&format=rpm",
-    "filepath": "/home/satyamkumar/Downloads/Discord.rpm",
-    "filename": "Discord.rpm",
+    "id": "dfa9a39a",
+    "url": "https://proof.ovh.net/files/10Mb.dat",
+    "filepath": "/home/satyamkumar/Downloads/10Mb.dat",
+    "filename": "10Mb.dat",
     "workers": 4,
     "speed_limit": null,
     "overwrite": false,
     "status": "completed",
     "state": "completed",
-    "done": 4654051,
-    "total": 4654051
-  },
-  {
-    "id": "8f118e25",
-    "url": "https://discord.com/api/downloads/distributions/app/installers/latest?channel=stable&platform=linux&arch=x64&format=rpm",
-    "filepath": "/home/satyamkumar/Downloads/Discord (1).rpm",
-    "filename": "Discord (1).rpm",
-    "workers": 4,
-    "speed_limit": null,
-    "overwrite": false,
-    "status": "completed",
-    "state": "completed",
-    "done": 4654051,
-    "total": 4654051
+    "done": 10485760,
+    "total": 10485760
   }
 ]

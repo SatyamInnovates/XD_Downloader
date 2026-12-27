@@ -20,9 +20,11 @@ def validate_url(url):
     parsed = urlparse(cleaned)
     if parsed.scheme.lower() not in ("http","https"):
         raise ValueError(f"Unsupported URL scheme: '{parsed.scheme or 'none'}' (use http or https only)")
-    if not parsed.netloc:
+    if not parsed.hostname or any(c.isspace() for c in parsed.netloc):
         raise ValueError(f"Invalid URL (missing hostname): {cleaned}")
 
+    if parsed.port == 0:
+        raise ValueError("Invalid port")
     return cleaned
 
 
@@ -100,28 +102,22 @@ def _is_same_url_part(path, url):
 
 
 
-def resolve_unique_path(directory,filename,overwrite=False,url=None):
+def download_paths(filepath):
+    part = os.fspath(filepath) + ".part"
+    return (filepath,part,part + ".state.json",part + ".state.json.tmp")
+
+
+def resolve_unique_path(directory,filename,overwrite=False,url=None,reserved=None):
     target_dir = directory or "."
-    base_path = os.path.join(target_dir,filename)
-
-    if overwrite:
-        return base_path
-
-    if _is_same_url_part(base_path,url):
-        return base_path
-
-    if not os.path.exists(base_path) and not os.path.exists(base_path + ".part"):
-        return base_path
-
     stem, ext = os.path.splitext(filename)
-    counter = 1
+    counter = 0
     while True:
-        candidate = os.path.join(target_dir, f"{stem} ({counter}){ext}")
-        if _is_same_url_part(candidate, url):
-            return candidate
-        if not os.path.exists(candidate) and not os.path.exists(candidate + ".part"):
+        name = filename if not counter else f"{stem} ({counter}){ext}"
+        candidate = os.path.join(target_dir,name)
+        paths = download_paths(candidate)
+        if reserved and any(os.path.normcase(os.path.abspath(path)) in reserved for path in paths):
+            if overwrite:
+                raise FileExistsError(f"Destination already in use: {candidate}")
+        elif overwrite or _is_same_url_part(candidate,url) or not any(os.path.lexists(path) for path in paths):
             return candidate
         counter += 1
-
-        
-

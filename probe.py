@@ -1,39 +1,84 @@
 import requests
 import time
-
+import re
+import requests
 
 
 RETRYABLE_STATUSES = {429, 500, 502, 503, 504}
 
+DEFAULT_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
+    "Accept-Encoding": "identity",
+}
 
-def probe_url(url, timeout=15, max_retries=3):
-    for attempt in range(max_retries):
-        try:
-            with requests.get(url, headers={"Range": "bytes=0-0"}, stream=True, timeout=timeout) as r:
-                if r.status_code in RETRYABLE_STATUSES:
-                    if attempt == max_retries - 1:
-                        r.raise_for_status()
-                    retry_after = r.headers.get("Retry-After")
-                    delay = int(retry_after) if retry_after and retry_after.isdigit() else (2 ** attempt)
-                    time.sleep(delay)
-                    
 
-                r.raise_for_status()
-                etag = r.headers.get("ETag") or r.headers.get("Last-Modified")
+def probe_url(url, stop_event=None, return_url=False):
+    def _pack(total_size, supports_ranges, etag, resolved_url):
+        if return_url:
+            return total_size, supports_ranges, etag, resolved_url
+        return total_size, supports_ranges, etag
 
-                if r.status_code == 206 and "Content-Range" in r.headers:
-                    total_str = r.headers["Content-Range"].split("/")[-1]
-                    if total_str.isdigit():
-                        return int(total_str), True, etag
+    if stop_event is not None and stop_event.is_set():
+        return _pack(0, False, None, url)
 
-                size_str = r.headers.get("Content-Length", "0")
-                total_size = int(size_str) if size_str.isdigit() else 0
-                return total_size, False, etag
+    final_url = url
+    head_size = 0
 
-        except requests.RequestException:
-            if attempt == max_retries - 1:
-                raise
-            time.sleep(2 ** attempt)
+    try:
+        with requests.head(
+            url, headers=DEFAULT_HEADERS, allow_redirects=True, timeout=15
+        ) as resp:
+            if resp.ok:
+                final_url = resp.url or url
+                content_length = resp.headers.get("Content-Length")
+                total_size = (
+                    int(content_length)
+                    if content_length and content_length.isdigit()
+                    else 0
+                )
+                head_size = total_size
+                accept_ranges = resp.headers.get("Accept-Ranges", "").lower()
+                etag = resp.headers.get("ETag")
+
+                if content_length == "0":
+                    return _pack(0, False, etag, final_url)
+                if accept_ranges == "bytes" and total_size > 0:
+                    return _pack(total_size, True, etag, final_url)
+    except requests.RequestException:
+        pass
+
+    if stop_event is not None and stop_event.is_set():
+        return _pack(0, False, None, final_url)
+
+    # 2. Fallback to a 1-byte Range GET on the already-resolved final_url
+    range_headers = {**DEFAULT_HEADERS, "Range": "bytes=0-0"}
+    with requests.get(
+        final_url,
+        headers=range_headers,
+        stream=True,
+        allow_redirects=True,
+        timeout=15,
+    ) as r:
+        final_url = r.url or final_url
+        etag = r.headers.get("ETag")
+
+        if r.status_code == 206:
+            content_range = r.headers.get("Content-Range", "").strip()
+            match = re.search(r"/(\d+)$", content_range)
+            if match:
+                return _pack(int(match.group(1)), True, etag, final_url)
+            return _pack(0, False, etag, final_url)
+
+        if r.status_code == 200:
+            content_length = r.headers.get("Content-Length")
+            total_size = (
+                int(content_length)
+                if content_length and content_length.isdigit()
+                else head_size
+            )
+            return _pack(total_size, False, etag, final_url)
+
+        raise RuntimeError(f"HTTP {r.status_code} while probing URL")
 
 
 def probe_filename_info(url,timeout=15):
@@ -47,7 +92,8 @@ def probe_filename_info(url,timeout=15):
 
     try:
         with requests.get(url,stream=True,allow_redirects=True,timeout=timeout) as r:
-            r.url,r.headers.get("Content-Dispositiion")
+            r.raise_for_status()
+            return r.url,r.headers.get("Content-Disposition")
     except requests.RequestException:
         return url,None
 
