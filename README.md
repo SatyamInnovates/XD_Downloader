@@ -1,6 +1,9 @@
 # XD Downloader
 
 A simple desktop download manager built in Python. Direct files download over multiple threads with pause/resume and speed limiting, and links from sites like YouTube and X (Twitter) get routed through `yt-dlp`.
+<img width="907" height="555" alt="image" src="https://github.com/user-attachments/assets/ca326b49-2ece-46af-9939-663b92538c51" />
+
+
 
 I made it as IDM is very good but paid so i though of making my own IDM 
 
