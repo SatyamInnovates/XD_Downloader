@@ -8,7 +8,7 @@ from filenames import (extract_filename,resolve_unique_path,good_filename,valida
 from probe import probe_filename_info
 from limiter import SpeedLimiter
 from state import load_state
-
+from yt_task import YtDlpTask, detect_extractor, probe_generic_media
 
 ACTIVE_STATUSES = ("probing", "downloading", "pausing")
 
@@ -23,6 +23,7 @@ class DownloadManager:
             self.default_workers = default_workers
             self.default_output = default_output
             self.global_limiter = SpeedLimiter(global_speed_limit)
+            self._global_speed_limit = global_speed_limit
             self.storage_path = os.fspath(storage_path) if storage_path else None
 
             self._lock = threading.Lock()
@@ -35,40 +36,71 @@ class DownloadManager:
 
     def add(self,url,output_dir=None,filename=None,workers=None,speed_limit=None,overwrite=False,auto_start=True,):
         clean_url = validate_url(url)
-        target_dir = output_dir or self.default_output
+        target_dir = os.fspath(output_dir or self.default_output)
 
         if workers is not None and workers < 1:
             raise ValueError("Workers must be at least 1")
         os.makedirs(target_dir,exist_ok=True)
 
+        if detect_extractor(clean_url):
+            custom_name = good_filename(filename) if filename else None
+            filepath = os.path.join(target_dir, custom_name) if custom_name else ""
+            display_name = custom_name or clean_url
+            with self._lock:
+                task_id = uuid.uuid4().hex[:8]
+                self._entries[task_id] = {
+                    "id": task_id,
+                    "url": clean_url,
+                    "backend": "ytdlp",
+                    "output_dir": target_dir,
+                    "custom_filename": custom_name,
+                    "filepath": filepath,
+                    "filename": display_name,
+                    "workers": workers or self.default_workers,
+                    "speed_limit": speed_limit,
+                    "overwrite": overwrite,
+                    "state": "queued" if auto_start else "paused",
+                    "task": None,
+                }
+                self._pump_queue_locked()
+            self._save()
+            return task_id
+
         if filename:
             safe_name = good_filename(filename)
         else:
-            final_url,content_disposition = probe_filename_info(clean_url)
-            safe_name = extract_filename(final_url,content_disposition)
+            probed = probe_filename_info(clean_url)
+            final_url, content_disposition = probed if probed else (clean_url, None)
+            safe_name = extract_filename(final_url, content_disposition)
 
         with self._lock:
             reserved = {
                 os.path.normcase(os.path.abspath(path))
                 for entry in self._entries.values()
+                if entry["filepath"]
                 for path in download_paths(entry["filepath"])
             }
             if self.storage_path:
                 storage = os.path.normcase(os.path.abspath(self.storage_path))
-                reserved.update((storage,storage + ".tmp"))
-            filepath = resolve_unique_path(target_dir,safe_name,overwrite=overwrite,url=clean_url,reserved=reserved)
-            task_id  = uuid.uuid4().hex[:8]
+                reserved.update((storage, storage + ".tmp"))
+            filepath = resolve_unique_path(
+                target_dir, safe_name, overwrite=overwrite, url=clean_url, reserved=reserved
+            )
+            task_id = uuid.uuid4().hex[:8]
             self._entries[task_id] = {
-                            "id": task_id,
-                            "url": clean_url,
-                            "filepath": filepath,
-                            "filename": os.path.basename(filepath),
-                            "workers": workers or self.default_workers,
-                            "speed_limit": speed_limit,
-                            "overwrite": overwrite,
-                            "state": "queued" if auto_start else "paused",
-                            "task": None,
-                        }
+                "id": task_id,
+                "url": clean_url,
+                "backend": "http",
+                "output_dir": target_dir,
+                "custom_filename": None,
+                "filepath": filepath,
+                "filename": os.path.basename(filepath),
+                "workers": workers or self.default_workers,
+                "speed_limit": speed_limit,
+                "overwrite": overwrite,
+                "state": "queued" if auto_start else "paused",
+                "task": None,
+            }
             
             self._pump_queue_locked()
         self._save()
@@ -111,23 +143,31 @@ class DownloadManager:
             entry = self._get_entry_locked(task_id)
             task_to_stop = entry["task"]
             filepath = entry["filepath"]
+            entry_url = entry["url"]
+            backend = entry.get("backend", "http")
             completed = entry["state"] == "completed"
             if not completed:
                 entry["state"] = "paused"
 
         if task_to_stop is not None:
             task_to_stop.pause(wait=True)
-            completed = task_to_stop.get_status()["status"] == "completed"
+            status = task_to_stop.get_status()
+            completed = status["status"] == "completed"
+            filepath = status.get("filepath") or filepath
 
         if delete_files and filepath:
             if completed:
                 if os.path.exists(filepath):
                     os.remove(filepath)
+            elif backend == "ytdlp":
+                for path in (filepath + ".part", filepath + ".ytdl"):
+                    if os.path.exists(path):
+                        os.remove(path)
             else:
-                _,part,state_path,tmp_path = download_paths(filepath)
+                _, part, state_path, tmp_path = download_paths(filepath)
                 state = load_state(part)
-                if isinstance(state,dict) and state.get("url") == entry["url"]:
-                    for path in (tmp_path,part,state_path):
+                if isinstance(state, dict) and state.get("url") == entry_url:
+                    for path in (tmp_path, part, state_path):
                         if os.path.exists(path):
                             os.remove(path)
 
@@ -201,14 +241,27 @@ class DownloadManager:
                 if active >= self.max_concurrent:
                     break
                 if entry["state"] == "queued":
-                    task = DownloadTask(
-                        entry["url"],
-                        entry["filepath"],
-                        workers=entry["workers"],
-                        speed_limit=entry["speed_limit"],
-                        overwrite=entry["overwrite"],
-                        limiter=None if entry["speed_limit"] else self.global_limiter,
-                    )
+                    if entry.get("backend") == "ytdlp":
+                        effective_limit = (
+                            entry["speed_limit"]
+                            if entry["speed_limit"] is not None
+                            else self._global_speed_limit
+                        )
+                        task = YtDlpTask(
+                            entry["url"],
+                            output_dir=entry.get("output_dir") or self.default_output,
+                            filename=entry.get("custom_filename"),
+                            speed_limit=effective_limit,
+                        )
+                    else:
+                        task = DownloadTask(
+                            entry["url"],
+                            entry["filepath"],
+                            workers=entry["workers"],
+                            speed_limit=entry["speed_limit"],
+                            overwrite=entry["overwrite"],
+                            limiter=None if entry["speed_limit"] else self.global_limiter,
+                        )
                     entry["task"] = task
                     entry["state"] = "active"
                     task.start()
@@ -236,13 +289,30 @@ class DownloadManager:
             }
             if entry["task"] is not None and entry["state"] != "queued":
                 snap = entry["task"].get_status()
+                if not snap.get("filepath"):
+                    snap.pop("filepath", None)
+                if snap.get("filename") == entry["url"]:
+                    snap.pop("filename", None)
                 base.update(snap)
+                if snap.get("filepath"):
+                    entry["filepath"] = snap["filepath"]
+                if snap.get("filename"):
+                    entry["filename"] = snap["filename"]
             return base
 
     def set_global_speed_limit(self, bytes_per_sec):
         if bytes_per_sec is not None and bytes_per_sec <= 0:
             raise ValueError("Speed limit must be greater than 0 or None")
-        self.global_limiter.set_rate(bytes_per_sec)
+        with self._lock:
+            self._global_speed_limit = bytes_per_sec
+            self.global_limiter.set_rate(bytes_per_sec)
+            for entry in self._entries.values():
+                if (
+                    entry.get("backend") == "ytdlp"
+                    and entry["speed_limit"] is None
+                    and entry["task"] is not None
+                ):
+                    entry["task"].set_speed_limit(bytes_per_sec)
 
 
     def _save(self):
@@ -270,16 +340,19 @@ class DownloadManager:
                 status = "paused"
 
             records.append({
-                "id":entry["id"],
-                "url":entry["url"],
-                "filepath":entry['filepath'],
-                "filename":entry["filename"],
-                "workers":entry["workers"],
+                "id": entry["id"],
+                "url": entry["url"],
+                "backend": entry.get("backend", "http"),
+                "output_dir": entry.get("output_dir"),
+                "custom_filename": entry.get("custom_filename"),
+                "filepath": snap["filepath"],
+                "filename": snap["filename"],
+                "workers": entry["workers"],
                 "speed_limit": entry["speed_limit"],
-                "overwrite":entry["overwrite"],
+                "overwrite": entry["overwrite"],
                 "status": status,
-                "state":status,
-                "done":snap["done"],
+                "state": status,
+                "done": snap["done"],
                 "total": snap["total"],
             })
 
@@ -305,6 +378,9 @@ class DownloadManager:
             self._entries[rec["id"]] = {
                 "id": rec["id"],
                 "url": rec["url"],
+                "backend": rec.get("backend", "http"),
+                "output_dir": rec.get("output_dir"),
+                "custom_filename": rec.get("custom_filename"),
                 "filepath": rec["filepath"],
                 "filename": rec["filename"],
                 "workers": rec.get("workers", self.default_workers),
