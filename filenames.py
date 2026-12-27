@@ -54,7 +54,7 @@ def _parse_content_disposition(header):
     return None
 
 
-def sanitize_filename(name,default="download",max_length=200):
+def good_filename(name,default="download",max_length=200):
     if not name or not isinstance(name,str):
         return default
 
@@ -86,7 +86,7 @@ def extract_filename(url, content_disposition=None, default="download"):
         if path:
             raw_name = unquote(os.path.basename(path))
 
-    return sanitize_filename(raw_name, default=default)
+    return good_filename(raw_name, default=default)
 
 
 def _is_same_url_part(path, url):

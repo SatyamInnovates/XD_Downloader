@@ -1,0 +1,285 @@
+import os
+import threading
+import uuid
+import json
+
+from engine import DownloadTask
+from filenames import (extract_filename,resolve_unique_path,good_filename,validate_url)
+from probe import probe_filename_info
+from limiter import SpeedLimiter
+
+
+ACTIVE_STATUSES = ("probing", "downloading", "pausing")
+
+
+class DownloadManager:
+
+    def __init__(self,max_concurrent=2,default_workers=4,default_output=".",global_speed_limit=None,storage_path="downloads.json",):
+            if max_concurrent < 1:
+                raise ValueError("max_concurrent must be at least 1")
+
+            self.max_concurrent = max_concurrent
+            self.default_workers = default_workers
+            self.default_output = default_output
+            self.global_limiter = SpeedLimiter(global_speed_limit)
+            self.storage_path = storage_path
+
+            self._lock = threading.Lock()
+            self._entries = {}
+            self._load()
+
+
+
+    def add(self,url,output_dir=None,filename=None,workers=None,speed_limit=None,overwrite=False,auto_start=True,):
+        clean_url = validate_url(url)
+        target_dir = output_dir or self.default_output
+        os.makedirs(target_dir,exist_ok=True)
+
+        if filename:
+            safe_name = good_filename(filename)
+        else:
+            final_url, content_disposition = probe_filename_info(clean_url)
+            safe_name = extract_filename(final_url, content_disposition) 
+
+        with self._lock:
+            filepath = resolve_unique_path(target_dir,safe_name,overwrite=overwrite,url=clean_url)
+            task_id  = uuid.uuid4().hex[:8]
+            self._entries[task_id] = {
+                            "id": task_id,
+                            "url": clean_url,
+                            "filepath": filepath,
+                            "filename": os.path.basename(filepath),
+                            "workers": workers or self.default_workers,
+                            "speed_limit": speed_limit,
+                            "overwrite": overwrite,
+                            "state": "queued" if auto_start else "paused",
+                            "task": None,
+                        }
+            
+            self._pump_queue_locked()
+            self._save_locked()
+            return task_id
+
+    def pause(self, task_id, wait=False):
+            task_to_pause = None
+            with self._lock:
+                entry = self._get_entry_locked(task_id)
+                if entry["state"] == "queued":
+                    entry["state"] = "paused"
+                elif entry["task"] is not None:
+                    task_to_pause = entry["task"]
+                    entry["state"] = "paused"
+
+            if task_to_pause is not None:
+                task_to_pause.pause(wait=wait)
+
+            with self._lock:
+                self._pump_queue_locked()
+                self._save_locked()
+
+    def resume(self, task_id):
+        with self._lock:
+            entry = self._get_entry_locked(task_id)
+            status = self._entry_status_locked(entry)
+            if status in ACTIVE_STATUSES or status == "completed":
+                return
+            entry["state"] = "queued"
+            self._pump_queue_locked()
+            self._save_locked()
+
+
+    def remove(self,task_id,delete_files=False):
+        task_to_stop = None
+        filepath = None
+
+        with self._lock:
+            entry = self._get_entry_locked(task_id)
+            task_to_stop = entry["task"]
+            filepath = entry["filepath"]
+            del self._entries[task_id]
+
+        if task_to_stop is not None:
+            task_to_stop.pause(wait=True)
+
+        if delete_files and filepath:
+            for path in (filepath, filepath + ".part"):
+                if os.path.exists(path):
+                    os.remove(path)
+
+        with self._lock:
+            self._pump_queue_locked()
+            self._save_locked()
+
+
+    def pause_all(self, wait=True):
+        with self._lock:
+            tasks = []
+            for entry in self._entries.values():
+                if entry["state"] == "queued":
+                    entry["state"] = "paused"
+                if entry["task"] is not None:
+                    tasks.append(entry["task"])
+                    entry["state"] = "paused"
+
+        for task in tasks:
+            task.pause(wait=wait)
+
+        with self._lock:
+            self._save_locked()
+
+    def get_status(self, task_id):
+            with self._lock:
+                self._pump_queue_locked()
+                entry = self._get_entry_locked(task_id)
+                return self._snapshot_locked(entry)
+
+    def get_all_status(self):
+        with self._lock:
+            self._pump_queue_locked()
+            rows = [self._snapshot_locked(e) for e in self._entries.values()]
+            if any(
+                e.get("last_saved_status") != r["status"]
+                for e, r in zip(self._entries.values(), rows)
+            ):
+                self._save_locked()
+            return rows
+
+
+
+    def _get_entry_locked(self, task_id):
+            if task_id not in self._entries:
+                raise KeyError(f"Unknown download id: {task_id}")
+            return self._entries[task_id]
+
+    def _entry_status_locked(self, entry):
+        if entry["state"] == "queued":
+            return "queued"
+        if entry["task"] is not None:
+            return entry["task"].get_status()["status"]
+        return entry["state"]
+
+    def _active_count_locked(self):
+        return sum(
+            1
+            for entry in self._entries.values()
+            if self._entry_status_locked(entry) in ACTIVE_STATUSES
+        )
+
+
+    def _pump_queue_locked(self):
+            active = self._active_count_locked()
+            for entry in self._entries.values():
+                if active >= self.max_concurrent:
+                    break
+                if entry["state"] == "queued":
+                    task = DownloadTask(
+                        entry["url"],
+                        entry["filepath"],
+                        workers=entry["workers"],
+                        speed_limit=entry["speed_limit"],
+                        overwrite=entry["overwrite"],
+                        limiter=None if entry["speed_limit"] else self.global_limiter,
+                    )
+                    entry["task"] = task
+                    entry["state"] = "active"
+                    task.start()
+                    active += 1
+
+
+    def _snapshot_locked(self, entry):
+            done = entry.get("saved_done", 0)
+            total = entry.get("saved_total", 0)
+            percent = (done / total * 100.0) if total > 0 else 0.0
+
+            base = {
+                "id": entry["id"],
+                "url": entry["url"],
+                "filepath": entry["filepath"],
+                "filename": entry["filename"],
+                "status": self._entry_status_locked(entry),
+                "done": done,
+                "total": total,
+                "percent": percent,
+                "speed": 0.0,
+                "resumable": True,
+                "error": None,
+                "last_event": None,
+            }
+            if entry["task"] is not None and entry["state"] != "queued":
+                snap = entry["task"].get_status()
+                base.update(snap)
+            return base
+
+    def set_global_speed_limit(self, bytes_per_sec):
+        if bytes_per_sec is not None and bytes_per_sec <= 0:
+            raise ValueError("Speed limit must be greater than 0 or None")
+        self.global_limiter.set_rate(bytes_per_sec)
+
+
+    def _save_locked(self):
+        if not self.storage_path:
+            return
+
+        records = []
+        for entry in self._entries.values():
+            snap = self._snapshot_locked(entry)
+            status = snap["status"]
+            if status in ACTIVE_STATUSES or status == "queued":
+                status = "paused"
+
+            records.append({
+                "id":entry["id"],
+                "url":entry["url"],
+                "filepath":entry['filepath'],
+                "filename":entry["filename"],
+                "workers":entry["workers"],
+                "speed_limit": entry["speed_limit"],
+                "overwrite":entry["overwrite"],
+                "status": status,
+                "overwrite":entry["overwrite"],
+                "state":status,
+                "done":snap["done"],
+                "total": snap["total"],
+            })
+
+            entry["last_saved_status"] = snap["status"]
+
+
+        tmp_path = self.storage_path + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(records, f, indent=2)
+        os.replace(tmp_path, self.storage_path)
+
+
+
+    def _load(self):
+        if not self.storage_path or not os.path.exists(self.storage_path):
+            return
+
+        try:
+            with open(self.storage_path,"r",encoding="utf-8") as f:
+                records = json.load(f)
+        except (OSError,json.JSONDecodeError):
+            return
+
+
+        for rec in records:
+            state = rec.get("state","paused")
+            if state in ACTIVE_STATUSES or state == "queued":
+                state = "paused"
+
+            self._entries[rec["id"]] = {
+                "id": rec["id"],
+                "url": rec["url"],
+                "filepath": rec["filepath"],
+                "filename": rec["filename"],
+                "workers": rec.get("workers", self.default_workers),
+                "speed_limit": rec.get("speed_limit"),
+                "overwrite": rec.get("overwrite", False),
+                "state": state,
+                "task": None,
+                "saved_done": rec.get("done", 0),
+                "saved_total": rec.get("total", 0),
+                "last_saved_status": state,
+            }
+

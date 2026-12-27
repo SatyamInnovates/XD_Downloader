@@ -11,6 +11,13 @@ class SpeedLimiter:
         self.set_rate(bytes_per_sec)
 
     def set_rate(self,bytes_per_sec):
+        with self._lock:
+            self.rate = bytes_per_sec
+            if bytes_per_sec:
+                self.tokens = min(self.tokens,bytes_per_sec)
+
+
+    def set_rate(self,bytes_per_sec):
         with self.lock:
             if bytes_per_sec is None or bytes_per_sec <= 0:
                 self.rate = None
@@ -38,6 +45,10 @@ class SpeedLimiter:
                 stop_event.wait(wait_time)
             else:
                 time.sleep(wait_time)
+
+        if not self.rate:
+            return None
+        
 
 
 def parse_speed_limit(user_input):

@@ -22,7 +22,7 @@ class RetryableHTTPError(Exception):
 
 
 class DownloadTask:
-    def __init__(self, url, filepath, workers=4, speed_limit=None, overwrite=False):
+    def __init__(self, url, filepath, workers=4, speed_limit=None, overwrite=False,limiter=None):
         self.url = url
         self.filepath = os.fspath(filepath)
         self._part_path = self.filepath + ".part"
@@ -31,9 +31,8 @@ class DownloadTask:
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
         self._thread = None
-        self._limiter = SpeedLimiter(speed_limit)
+        self._limiter = limiter if limiter is not None else SpeedLimiter(speed_limit)
         self._tracker = None
-
         self._status = "idle"
         self._total_size = 0
         self._done = 0
@@ -41,6 +40,8 @@ class DownloadTask:
         self._error = None
         self._last_event = None
         self._resumable = False
+
+
 
     def start(self):
         with self._lock:
