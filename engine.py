@@ -373,7 +373,7 @@ class DownloadTask:
 
 
 
-    def _download_chunk(self, chunk, state, last_save, max_retries=3):
+    def _download_chunk(self, chunk, state, last_save, max_retries=5):
         for attempt in range(max_retries):
             if self._stop_event.is_set() or chunk["current"] > chunk["end"]:
                 return
@@ -383,7 +383,7 @@ class DownloadTask:
             headers = {"Range": f"bytes={start}-{end}"}
 
             try:
-                with requests.get(self.url, headers=headers, stream=True, timeout=15) as r:
+                with requests.get(self.url, headers=headers, stream=True, timeout=(15,60)) as r:
                     if r.status_code in RETRYABLE_STATUSES:
                         retry_after = r.headers.get("Retry-After")
                         delay = int(retry_after) if retry_after and retry_after.isdigit() else None
@@ -419,13 +419,22 @@ class DownloadTask:
                             f.flush()
                             self._tracker.add(len(data))
 
+                            snapshot = None
                             with self._lock:
                                 chunk["current"] += len(data)
                                 self._done += len(data)
                                 now = time.monotonic()
-                                if now - last_save[0] >= 1.0:
-                                    save_state(self._part_path, state)
-                                    last_save[0] = now
+                                if last_save[0] is not None and now - last_save[0] >= 1.0:
+                                    snapshot = dict(state, chunks=[c.copy() for c in state["chunks"]])
+                                    # Only one worker may write the shared temporary file.
+                                    last_save[0] = None
+
+                            if snapshot is not None:
+                                try:
+                                    save_state(self._part_path, snapshot)
+                                finally:
+                                    with self._lock:
+                                        last_save[0] = time.monotonic()
 
                             self._limiter.consume(len(data), self._stop_event)
 

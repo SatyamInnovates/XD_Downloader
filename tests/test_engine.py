@@ -4,7 +4,9 @@ import re
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 from engine import DownloadTask
+from speed import SpeedTracker
 from state import save_state
 
 PAYLOAD = bytes(range(256)) * 64
@@ -101,6 +103,44 @@ class TestDownloadEngine(unittest.TestCase):
         self.assertFalse(os.path.exists(dest + ".part"))
         leftover = [f for f in os.listdir(self.tmpdir.name) if f.endswith(".json")]
         self.assertEqual(leftover, [])
+
+    def test_progress_remains_readable_during_checkpoint(self):
+        task = DownloadTask(self.url, os.path.join(self.tmpdir.name, "checkpoint.bin"))
+        task._tracker = SpeedTracker()
+        mid = len(PAYLOAD) // 2
+        task._chunks = [
+            {"start": 0, "current": 0, "end": mid - 1},
+            {"start": mid, "current": mid, "end": len(PAYLOAD) - 1},
+        ]
+        state = {"total_size": len(PAYLOAD), "chunks": task._chunks}
+        with open(task._part_path, "wb") as part:
+            part.truncate(len(PAYLOAD))
+
+        last_save = [float("-inf")]
+        writing = threading.Event()
+        release = threading.Event()
+
+        def slow_save(path, snapshot):
+            writing.set()
+            release.wait(timeout=5)
+
+        with patch("engine.save_state", side_effect=slow_save) as save:
+            worker = threading.Thread(
+                target=task._download_chunk, args=(task._chunks[0], state, last_save)
+            )
+            worker.start()
+            try:
+                self.assertTrue(writing.wait(timeout=2))
+                self.assertFalse(task._lock.locked())
+                self.assertEqual(task.get_status()["done"], mid)
+                task._download_chunk(task._chunks[1], state, last_save)
+                self.assertEqual(task.get_status()["done"], len(PAYLOAD))
+                save.assert_called_once()
+                snapshot = save.call_args.args[1]
+                self.assertEqual(snapshot["chunks"][1]["current"], mid)
+            finally:
+                release.set()
+                worker.join(timeout=2)
 
     def test_bad_content_range_rejected(self):
         MockHandler.mode = "bad_range"

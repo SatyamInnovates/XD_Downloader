@@ -25,6 +25,8 @@ class DownloadManager:
             self.storage_path = storage_path
 
             self._lock = threading.Lock()
+            self._save_lock = threading.Lock()
+            self._save_thread = None
             self._entries = {}
             self._load()
 
@@ -33,6 +35,10 @@ class DownloadManager:
     def add(self,url,output_dir=None,filename=None,workers=None,speed_limit=None,overwrite=False,auto_start=True,):
         clean_url = validate_url(url)
         target_dir = output_dir or self.default_output
+
+        probed = probe_filename_info(clean_url)
+        final_url,content_disposition = probed if probed else (clean_url,None)
+        
         os.makedirs(target_dir,exist_ok=True)
 
         if filename:
@@ -57,8 +63,9 @@ class DownloadManager:
                         }
             
             self._pump_queue_locked()
-            self._save_locked()
-            return task_id
+        self._save()
+        return task_id
+
 
     def pause(self, task_id, wait=False):
             task_to_pause = None
@@ -75,7 +82,7 @@ class DownloadManager:
 
             with self._lock:
                 self._pump_queue_locked()
-                self._save_locked()
+            self._save()
 
     def resume(self, task_id):
         with self._lock:
@@ -85,7 +92,7 @@ class DownloadManager:
                 return
             entry["state"] = "queued"
             self._pump_queue_locked()
-            self._save_locked()
+        self._save()
 
 
     def remove(self,task_id,delete_files=False):
@@ -108,7 +115,7 @@ class DownloadManager:
 
         with self._lock:
             self._pump_queue_locked()
-            self._save_locked()
+        self._save()
 
 
     def pause_all(self, wait=True):
@@ -124,8 +131,7 @@ class DownloadManager:
         for task in tasks:
             task.pause(wait=wait)
 
-        with self._lock:
-            self._save_locked()
+        self._save()
 
     def get_status(self, task_id):
             with self._lock:
@@ -137,12 +143,16 @@ class DownloadManager:
         with self._lock:
             self._pump_queue_locked()
             rows = [self._snapshot_locked(e) for e in self._entries.values()]
-            if any(
+            changed = any(
                 e.get("last_saved_status") != r["status"]
                 for e, r in zip(self._entries.values(), rows)
-            ):
-                self._save_locked()
-            return rows
+            )
+            # Keep disk writes off the GUI timer, coalescing changes between polls.
+            if changed and self.storage_path:
+                if self._save_thread is None or not self._save_thread.is_alive():
+                    self._save_thread = threading.Thread(target=self._save)
+                    self._save_thread.start()
+        return rows
 
 
 
@@ -216,10 +226,19 @@ class DownloadManager:
         self.global_limiter.set_rate(bytes_per_sec)
 
 
-    def _save_locked(self):
+    def _save(self):
         if not self.storage_path:
             return
+        with self._save_lock:
+            # Serialize writers before taking the snapshot so older saves cannot win.
+            with self._lock:
+                records = self._records_locked()
+            tmp_path = self.storage_path + ".tmp"
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                json.dump(records, f, indent=2)
+            os.replace(tmp_path, self.storage_path)
 
+    def _records_locked(self):
         records = []
         for entry in self._entries.values():
             snap = self._snapshot_locked(entry)
@@ -243,14 +262,7 @@ class DownloadManager:
             })
 
             entry["last_saved_status"] = snap["status"]
-
-
-        tmp_path = self.storage_path + ".tmp"
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            json.dump(records, f, indent=2)
-        os.replace(tmp_path, self.storage_path)
-
-
+        return records
 
     def _load(self):
         if not self.storage_path or not os.path.exists(self.storage_path):

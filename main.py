@@ -5,7 +5,7 @@ from speed import format_bytes, format_eta
 import argparse
 import os
 import sys
-from filenames import extract_filename,resolve_unique_path,sanitize_filename,validate_url
+from filenames import extract_filename,resolve_unique_path,good_filename,validate_url
 from probe import probe_filename_info
 
 
@@ -87,7 +87,7 @@ if __name__ == "__main__":
     os.makedirs(args.output,exist_ok=True)
 
     if args.name:
-        filename = sanitize_filename(args.name)
+        filename = good_filename(args.name)
     else:
         final_url, content_disposition = probe_filename_info(url)
         filename = extract_filename(final_url, content_disposition)
