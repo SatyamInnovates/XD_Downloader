@@ -1,10 +1,25 @@
+# Virtual environments & caches
 .XD/
-
+.venv/
+venv/
 __pycache__/
+*.py[cod]
+.pytest_cache/
 
-*.pyc
+# Local downloads & runtime state
+download_content/
+downloads.json
+downloads.json.tmp
 *.part
+*.part.state
 *.state.json
+*.ytdl
+*.tmp
 *.dat
 *.bin
-.pytest_cache/
+
+# Build artifacts
+build/
+dist/
+*.spec
+*.tar.gz
